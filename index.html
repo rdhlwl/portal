@@ -169,6 +169,50 @@
     text-align: center;
     min-height: 1rem;
   }
+
+  #shutdownText {
+    margin-top: 0.35rem;
+    font-size: 0.75rem;
+    color: var(--warn);
+    text-align: center;
+    min-height: 1rem;
+  }
+
+  .dance-wrap {
+    margin-top: 1.1rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
+  }
+  .dance-canvas-wrap {
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #0c0c0e;
+    border: 1px solid var(--border);
+  }
+  #danceCanvas { width: 100%; height: 100%; display: block; }
+  .dance-controls { display: flex; gap: 0.5rem; margin-top: 0.6rem; }
+  .dance-control { flex: 1; }
+  .dance-control label {
+    display: block;
+    font-size: 0.65rem;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted-fg);
+    margin-bottom: 0.3rem;
+  }
+  .dance-control select {
+    width: 100%;
+    font-family: inherit;
+    font-size: 0.78rem;
+    padding: 0.4rem 0.5rem;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: #18181b;
+    color: var(--fg);
+  }
 </style>
 </head>
 <body>
@@ -196,15 +240,50 @@
   <div class="stack">
     <button class="btn-accent" id="startBtn" disabled>Start</button>
     <button class="btn-danger" id="stopBtn" style="display:none">Stop</button>
-    <button class="btn-secondary" id="checkBtn">Check status</button>
   </div>
   <div id="statusText"></div>
+  <div id="shutdownText"></div>
+
+  <div class="dance-wrap">
+    <div class="dance-canvas-wrap">
+      <canvas id="danceCanvas"></canvas>
+    </div>
+    <div class="dance-controls">
+      <div class="dance-control">
+        <label for="steveSelect">Steve</label>
+        <select id="steveSelect">
+          <option value="auto" selected>Auto (cycle)</option>
+          <option value="idle">Idle</option>
+          <option value="defaultDance">Default Dance</option>
+          <option value="takeTheL">Take the L</option>
+          <option value="griddy">Griddy</option>
+          <option value="sixSeven">6 7</option>
+          <option value="orangeJustice">Orange Justice</option>
+        </select>
+      </div>
+      <div class="dance-control">
+        <label for="alexSelect">Alex</label>
+        <select id="alexSelect">
+          <option value="auto" selected>Auto (cycle)</option>
+          <option value="idle">Idle</option>
+          <option value="defaultDance">Default Dance</option>
+          <option value="takeTheL">Take the L</option>
+          <option value="griddy">Griddy</option>
+          <option value="sixSeven">6 7</option>
+          <option value="orangeJustice">Orange Justice</option>
+        </select>
+      </div>
+    </div>
+  </div>
 </div>
 
 <script>
   const API_URL = "https://hntkhbcqv4.execute-api.us-east-2.amazonaws.com/";
+  const POLL_MS = 5000;
   let TOKEN = sessionStorage.getItem("mc_pw") || "";
-  let autoRefreshTimer = null;
+  let pollTimer = null;
+  let tickTimer = null;
+  let shutdownSecRemaining = null;
 
   const lockScreen = document.getElementById("lockScreen");
   const mainScreen = document.getElementById("mainScreen");
@@ -216,13 +295,44 @@
   const ipVal = document.getElementById("ipVal");
   const startBtn = document.getElementById("startBtn");
   const stopBtn = document.getElementById("stopBtn");
-  const checkBtn = document.getElementById("checkBtn");
   const statusText = document.getElementById("statusText");
+  const shutdownText = document.getElementById("shutdownText");
+
+  function fmtDuration(sec) {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return m > 0 ? `${m}m ${s}s` : `${s}s`;
+  }
+
+  function renderShutdownText() {
+    if (shutdownSecRemaining === null) {
+      shutdownText.textContent = "";
+      return;
+    }
+    shutdownText.textContent = shutdownSecRemaining > 0
+      ? `Auto-shutdown in ${fmtDuration(shutdownSecRemaining)} if nobody joins`
+      : "Shutting down any moment now…";
+  }
+
+  function startTicker() {
+    clearInterval(tickTimer);
+    tickTimer = setInterval(() => {
+      if (shutdownSecRemaining !== null && shutdownSecRemaining > 0) {
+        shutdownSecRemaining -= 1;
+        renderShutdownText();
+      }
+    }, 1000);
+  }
 
   function render(data) {
     const mc = data.mc_status || "offline";
     const ip = data.public_ip;
     badge.className = "badge " + mc;
+
+    shutdownSecRemaining = (mc === "ready" && typeof data.shutdown_in_sec === "number")
+      ? data.shutdown_in_sec
+      : null;
+    renderShutdownText();
 
     if (mc === "ready") {
       badge.innerHTML = '<span class="dot"></span>Ready';
@@ -273,11 +383,15 @@
     }
   }
 
-  function scheduleAutoRefresh(mc) {
-    clearTimeout(autoRefreshTimer);
-    if (mc === "starting" || mc === "booting" || mc === "stopping") {
-      autoRefreshTimer = setTimeout(() => poll("status"), 5000);
-    }
+  function startPolling() {
+    clearInterval(pollTimer);
+    startTicker();
+    pollTimer = setInterval(() => poll("status"), POLL_MS);
+  }
+
+  function stopPolling() {
+    clearInterval(pollTimer);
+    clearInterval(tickTimer);
   }
 
   async function poll(action) {
@@ -287,6 +401,7 @@
         if (mainScreen.style.display !== "none") {
           sessionStorage.removeItem("mc_pw");
           showLock("Session expired.");
+          stopPolling();
         } else {
           lockError.textContent = "Incorrect password.";
         }
@@ -295,7 +410,6 @@
       const data = await res.json();
       showMain();
       render(data);
-      scheduleAutoRefresh(data.mc_status);
       return true;
     } catch (e) {
       statusText.textContent = "Could not reach server.";
@@ -306,12 +420,15 @@
   function showMain() {
     lockScreen.style.display = "none";
     mainScreen.style.display = "block";
+    if (!pollTimer) startPolling();
+    window.danceControls?.resume();
   }
 
   function showLock(msg) {
     mainScreen.style.display = "none";
     lockScreen.style.display = "block";
     lockError.textContent = msg || "";
+    window.danceControls?.pause();
   }
 
   async function tryUnlock() {
@@ -331,11 +448,234 @@
   pwInput.addEventListener("keydown", (e) => { if (e.key === "Enter") tryUnlock(); });
   startBtn.addEventListener("click", () => poll("start"));
   stopBtn.addEventListener("click", () => poll("stop"));
-  checkBtn.addEventListener("click", () => poll("status"));
 
   if (TOKEN) {
     poll("status");
   }
+</script>
+
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from "three";
+
+const canvas = document.getElementById("danceCanvas");
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0c0c0e);
+
+const camera = new THREE.PerspectiveCamera(40, 4 / 3, 0.1, 50);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.65));
+const dirLight = new THREE.DirectionalLight(0xffffff, 0.9);
+dirLight.position.set(2, 4, 3);
+scene.add(dirLight);
+
+const floor = new THREE.Mesh(
+  new THREE.CircleGeometry(2.2, 32),
+  new THREE.MeshStandardMaterial({ color: 0x1c1c20 })
+);
+floor.rotation.x = -Math.PI / 2;
+scene.add(floor);
+
+function makeLimb(w, h, d, color, hangDown = true) {
+  const geo = new THREE.BoxGeometry(w, h, d);
+  geo.translate(0, hangDown ? -h / 2 : h / 2, 0);
+  return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color }));
+}
+
+function createCharacter(palette) {
+  const group = new THREE.Group();
+
+  const leftLegPivot = new THREE.Group();
+  leftLegPivot.position.set(-0.14, 0.75, 0);
+  leftLegPivot.add(makeLimb(0.25, 0.75, 0.25, palette.pants));
+  group.add(leftLegPivot);
+
+  const rightLegPivot = new THREE.Group();
+  rightLegPivot.position.set(0.14, 0.75, 0);
+  rightLegPivot.add(makeLimb(0.25, 0.75, 0.25, palette.pants));
+  group.add(rightLegPivot);
+
+  const torsoPivot = new THREE.Group();
+  torsoPivot.position.set(0, 0.75, 0);
+  group.add(torsoPivot);
+  torsoPivot.add(makeLimb(0.5, 0.75, 0.25, palette.shirt, false));
+
+  const headPivot = new THREE.Group();
+  headPivot.position.set(0, 0.75, 0);
+  torsoPivot.add(headPivot);
+  headPivot.add(makeLimb(0.5, 0.5, 0.5, palette.skin, false));
+  const hair = makeLimb(0.54, 0.14, 0.54, palette.hair, false);
+  hair.position.y = 0.5;
+  headPivot.add(hair);
+
+  const leftArmPivot = new THREE.Group();
+  leftArmPivot.position.set(-0.375, 0.75, 0);
+  torsoPivot.add(leftArmPivot);
+  leftArmPivot.add(makeLimb(0.25, 0.75, 0.25, palette.sleeve));
+
+  const rightArmPivot = new THREE.Group();
+  rightArmPivot.position.set(0.375, 0.75, 0);
+  torsoPivot.add(rightArmPivot);
+  rightArmPivot.add(makeLimb(0.25, 0.75, 0.25, palette.sleeve));
+
+  return {
+    group,
+    parts: { torsoPivot, headPivot, leftArmPivot, rightArmPivot, leftLegPivot, rightLegPivot },
+  };
+}
+
+const steve = createCharacter({ skin: 0xe0a877, shirt: 0x00a0a0, sleeve: 0x00a0a0, pants: 0x3b5dc9, hair: 0x4a2f1c });
+const alex = createCharacter({ skin: 0xe8b48c, shirt: 0x5aa33b, sleeve: 0x5aa33b, pants: 0x7a5230, hair: 0xcf7a2e });
+steve.group.position.x = -0.75;
+alex.group.position.x = 0.75;
+scene.add(steve.group);
+scene.add(alex.group);
+
+// Procedural dance poses (original stylized approximations, not motion-captured).
+const EMOTES = {
+  idle(t) {
+    return {
+      head: { x: 0, y: 0.15 * Math.sin(t * 0.5), z: 0 },
+      torso: { x: 0, y: 0, z: 0.03 * Math.sin(t * 0.8) },
+      leftArm: { x: 0.05 * Math.sin(t * 1.2), y: 0, z: 0.08 },
+      rightArm: { x: -0.05 * Math.sin(t * 1.2), y: 0, z: -0.08 },
+      leftLeg: { x: 0, y: 0, z: 0 },
+      rightLeg: { x: 0, y: 0, z: 0 },
+      bounce: 0.02 * Math.sin(t * 1.5),
+    };
+  },
+  defaultDance(t) {
+    const s = Math.sin(t * 6);
+    return {
+      head: { x: 0, y: 0.1 * s, z: 0 },
+      torso: { x: 0, y: 0.25 * Math.sin(t * 6 + Math.PI / 2), z: 0.08 * s },
+      leftArm: { x: s * 1.1, y: 0, z: 0.15 },
+      rightArm: { x: -s * 1.1, y: 0, z: -0.15 },
+      leftLeg: { x: -0.12, y: 0, z: 0 },
+      rightLeg: { x: 0.12, y: 0, z: 0 },
+      bounce: Math.abs(s) * 0.05,
+    };
+  },
+  takeTheL(t) {
+    return {
+      head: { x: -0.1, y: 0.15 * Math.sin(t * 1.5), z: 0 },
+      torso: { x: -0.2 + 0.05 * Math.sin(t * 2), y: 0.15 * Math.sin(t * 1.5), z: 0 },
+      leftArm: { x: 0.15, y: 0, z: 0.1 },
+      rightArm: { x: -2.0, y: 0, z: -0.35 },
+      leftLeg: { x: 0, y: 0, z: 0.05 * Math.sin(t * 1.5) },
+      rightLeg: { x: 0, y: 0, z: -0.05 * Math.sin(t * 1.5) },
+      bounce: 0.01 * Math.sin(t * 2),
+    };
+  },
+  griddy(t) {
+    const s = Math.sin(t * 8);
+    const leftLift = Math.max(0, s) * 0.7;
+    const rightLift = Math.max(0, -s) * 0.7;
+    return {
+      head: { x: 0, y: 0.2 * Math.sin(t * 4), z: 0 },
+      torso: { x: 0, y: 0, z: 0.12 * Math.sin(t * 4) },
+      leftArm: { x: -rightLift * 1.4, y: 0, z: 0.1 },
+      rightArm: { x: -leftLift * 1.4, y: 0, z: -0.1 },
+      leftLeg: { x: -leftLift, y: 0, z: 0.1 * leftLift },
+      rightLeg: { x: -rightLift, y: 0, z: -0.1 * rightLift },
+      bounce: Math.abs(s) * 0.1,
+    };
+  },
+  sixSeven(t) {
+    const w = Math.sin(t * 3);
+    const leftUp = Math.max(0, w);
+    const rightUp = Math.max(0, -w);
+    return {
+      head: { x: 0, y: 0, z: 0.18 * w },
+      torso: { x: 0, y: 0.12 * Math.sin(t * 3 + Math.PI / 2), z: 0 },
+      leftArm: { x: -0.3 * leftUp, y: 0, z: -1.3 * leftUp - 0.1 },
+      rightArm: { x: -0.3 * rightUp, y: 0, z: 1.3 * rightUp + 0.1 },
+      leftLeg: { x: 0, y: 0, z: 0 },
+      rightLeg: { x: 0, y: 0, z: 0 },
+      bounce: 0.04 * Math.abs(Math.sin(t * 6)),
+    };
+  },
+  orangeJustice(t) {
+    const c = t * 6;
+    return {
+      head: { x: 0, y: 0.1 * Math.sin(t * 3), z: 0 },
+      torso: { x: 0, y: 0, z: 0 },
+      leftArm: { x: -0.8 + 0.4 * Math.sin(c), y: 0, z: -0.3 + 0.2 * Math.cos(c) },
+      rightArm: { x: -0.8 + 0.4 * Math.sin(c + Math.PI), y: 0, z: 0.3 + 0.2 * Math.cos(c + Math.PI) },
+      leftLeg: { x: 0.15 * Math.abs(Math.sin(t * 6)), y: 0, z: 0 },
+      rightLeg: { x: 0.15 * Math.abs(Math.sin(t * 6 + Math.PI)), y: 0, z: 0 },
+      bounce: Math.abs(Math.sin(t * 6)) * 0.06,
+    };
+  },
+};
+
+const AUTO_SEQUENCE = ["defaultDance", "takeTheL", "griddy", "sixSeven", "orangeJustice"];
+const AUTO_SLOT_SEC = 6;
+function pickAutoEmote(t) {
+  const idx = Math.floor(t / AUTO_SLOT_SEC) % AUTO_SEQUENCE.length;
+  return AUTO_SEQUENCE[idx];
+}
+
+function applyPose(character, pose) {
+  const p = character.parts;
+  p.headPivot.rotation.set(pose.head.x, pose.head.y, pose.head.z);
+  p.torsoPivot.rotation.set(pose.torso.x, pose.torso.y, pose.torso.z);
+  p.leftArmPivot.rotation.set(pose.leftArm.x, pose.leftArm.y, pose.leftArm.z);
+  p.rightArmPivot.rotation.set(pose.rightArm.x, pose.rightArm.y, pose.rightArm.z);
+  p.leftLegPivot.rotation.set(pose.leftLeg.x, pose.leftLeg.y, pose.leftLeg.z);
+  p.rightLegPivot.rotation.set(pose.rightLeg.x, pose.rightLeg.y, pose.rightLeg.z);
+  character.group.position.y = pose.bounce || 0;
+}
+
+const danceState = { steve: "auto", alex: "auto" };
+document.getElementById("steveSelect").addEventListener("change", (e) => { danceState.steve = e.target.value; });
+document.getElementById("alexSelect").addEventListener("change", (e) => { danceState.alex = e.target.value; });
+
+function resizeRenderer() {
+  const w = canvas.clientWidth;
+  const h = canvas.clientHeight;
+  if (!w || !h) return;
+  const size = new THREE.Vector2();
+  renderer.getSize(size);
+  if (size.x === w && size.y === h) return;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+
+const clock = new THREE.Clock();
+let running = true;
+
+function animate() {
+  requestAnimationFrame(animate);
+  if (!running) return;
+  resizeRenderer();
+
+  const t = clock.getElapsedTime();
+  const steveEmote = danceState.steve === "auto" ? pickAutoEmote(t) : danceState.steve;
+  const alexEmote = danceState.alex === "auto" ? pickAutoEmote(t + 2) : danceState.alex;
+
+  applyPose(steve, EMOTES[steveEmote](t));
+  applyPose(alex, EMOTES[alexEmote](t + 1.3));
+
+  const camAngle = Math.sin(t * 0.2) * (Math.PI / 6);
+  const camRadius = 3.6;
+  camera.position.set(Math.sin(camAngle) * camRadius, 1.5, Math.cos(camAngle) * camRadius);
+  camera.lookAt(0, 1.0, 0);
+
+  renderer.render(scene, camera);
+}
+animate();
+
+window.danceControls = {
+  pause() { running = false; },
+  resume() { running = true; },
+};
 </script>
 </body>
 </html>
